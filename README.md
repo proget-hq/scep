@@ -209,6 +209,35 @@ Errors come as `{"error": "..."}` with:
 | 502 | The SCEP server failed: not reachable, an answer that is not SCEP, or a CertRep with pkiStatus FAILURE, when `fail_info` has its failInfo (`0` badAlg, `1` badMessageCheck, `2` badRequest, `3` badTime, `4` badCertId). |
 | 504 | The enrollment did not finish within `-api-timeout`; a PENDING request is polled every 30 seconds until then. |
 
+#### CA certificates and capabilities
+
+A caller that fetches the CA chain (to keep it) or the capabilities (to pick `encryption_algorithm` and `signature_algorithm`) before it enrolls asks the API for them too, so every request to the SCEP server leaves from the same place, through the same network and proxy (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` of the API's environment). `POST /v1/cacert` sends `GetCACert`, `POST /v1/cacaps` sends `GetCACaps`, both with the token of `/v1/enroll`:
+
+```
+POST /v1/cacert
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "server_url": "https://ndes.example.com/certsrv/mscep/mscep.dll",
+  "message": "ca-identifier"
+}
+
+200 OK
+{
+  "status": 200,
+  "content_type": "application/x-x509-ca-ra-cert",
+  "body": "MIIK...",
+  "truncated": false
+}
+```
+
+`operation` and `message` (left out when empty) are added to the query of `server_url`, which keeps its other parameters. The API answers 200 with the SCEP server's answer **as it came**, whatever its status: `status`, `content_type`, `location` (of a redirect, which is not followed) and `body` (base64, at most 2 MiB; `truncated` tells a longer one). It does not parse the certificates or the capabilities. The caller keeps its own checks (status, content type, chain order, CRLs), the same ones whether it asks the SCEP server directly or through the API.
+
+The operations do not go through `/v1/enroll`: a caller fetches the chain when a profile is set up and the capabilities before it picks the algorithms of an enrollment, which it may send again with others.
+
+Errors come as `{"error": "..."}` with 400 (the request is not valid), 401 (the token), 502 (no answer from the SCEP server; `"unreachable": true` when its name did not resolve or it accepted no connection, so the request never reached it) and 504 (no answer within 15 seconds, or `-api-timeout` if shorter). An API older than v2.3.5 answers 404 for both.
+
 ## Docker
 
 ```sh

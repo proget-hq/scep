@@ -56,6 +56,9 @@ type errorResponse struct {
 	Error string `json:"error"`
 	// FailInfo is set when the SCEP server answered with pkiStatus FAILURE.
 	FailInfo string `json:"fail_info,omitempty"`
+	// Unreachable is set when the request did not reach the SCEP server: its
+	// name did not resolve or it accepted no connection.
+	Unreachable bool `json:"unreachable,omitempty"`
 }
 
 // requestError is a problem with the enroll request itself.
@@ -89,6 +92,8 @@ func (s *apiServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.healthz)
 	mux.Handle("/v1/enroll", s.authenticated(http.HandlerFunc(s.enroll)))
+	mux.Handle("/v1/cacert", s.authenticated(s.operation(opGetCACert)))
+	mux.Handle("/v1/cacaps", s.authenticated(s.operation(opGetCACaps)))
 	return mux
 }
 
@@ -172,12 +177,8 @@ func (s *apiServer) doEnroll(ctx context.Context, req enrollRequest) (*x509.Cert
 // with a certificate self-signed with the key, as the CLI sends when there is
 // no certificate to renew.
 func parseEnrollRequest(req enrollRequest) (enrollment, error) {
-	if req.ServerURL == "" {
-		return enrollment{}, badRequest("server_url is required")
-	}
-	u, err := url.Parse(req.ServerURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return enrollment{}, badRequest("server_url must be an absolute http(s) URL")
+	if _, err := parseServerURL(req.ServerURL); err != nil {
+		return enrollment{}, err
 	}
 
 	key, err := parsePrivateKey(req.PrivateKey)
@@ -274,9 +275,10 @@ func parseCSR(data string) (*x509.CertificateRequest, error) {
 	return x509util.ParseCertificateRequest(block.Bytes)
 }
 
-// fail answers 400 for a bad request, 502 for a SCEP server that failed or
-// refused it and 504 for one that did not answer in time (or kept it PENDING).
-func (s *apiServer) fail(w http.ResponseWriter, req enrollRequest, begin time.Time, err error) {
+// errorStatus is 400 for a bad request, 502 for a SCEP server that failed,
+// refused it or could not be reached, and 504 for one that did not answer in
+// time (or kept it PENDING).
+func errorStatus(err error) (int, errorResponse) {
 	status := http.StatusBadGateway
 	resp := errorResponse{Error: err.Error()}
 	var reqErr *requestError
@@ -288,8 +290,14 @@ func (s *apiServer) fail(w http.ResponseWriter, req enrollRequest, begin time.Ti
 		resp.FailInfo = string(failure.failInfo)
 	case errors.As(err, new(*timeoutError)):
 		status = http.StatusGatewayTimeout
+	case errors.As(err, new(*unreachableError)):
+		resp.Unreachable = true
 	}
+	return status, resp
+}
 
+func (s *apiServer) fail(w http.ResponseWriter, req enrollRequest, begin time.Time, err error) {
+	status, resp := errorStatus(err)
 	level.Error(s.logger).Log(
 		"msg", "enroll failed",
 		"server_url", redactedURL(req.ServerURL),
