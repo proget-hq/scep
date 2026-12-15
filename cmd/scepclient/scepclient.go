@@ -245,7 +245,7 @@ func main() {
 		flDebugLogging = flag.Bool("debug", false, "enable debug logging")
 		flLogJSON      = flag.Bool("log-json", false, "use JSON for log output")
 
-		flListen     = flag.String("listen", "", "serve the enroll API on this address (e.g. :8080) instead of enrolling once; requires the bearer token in "+apiTokenEnv+" if set")
+		flListen     = flag.String("listen", "", "serve the enroll API on this address (e.g. :8080) instead of enrolling once; requires the bearer token in "+apiTokenEnv)
 		flAPITimeout = flag.Duration("api-timeout", 60*time.Second, "time limit of one enrollment through the API")
 	)
 
