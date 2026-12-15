@@ -142,7 +142,7 @@ Usage of ./scepclient-linux-amd64:
   -api-timeout duration
     	time limit of one enrollment through the API (default 1m0s)
   -listen string
-    	serve the enroll API on this address (e.g. :8080) instead of enrolling once; requires the bearer token in SCEPCLIENT_API_TOKEN if set
+    	serve the enroll API on this address (e.g. :8080) instead of enrolling once; requires the bearer token in SCEPCLIENT_API_TOKEN
   -locality string
     	locality for certificate
   -log-json
@@ -176,7 +176,7 @@ If you're not sure which SHA-256 hash (for a specific CA) to use, you can use th
 
 `scepclient -listen :8080` serves the enrollment over HTTP instead of running it once, for a caller that should not start processes (say, an application in a container with a process limit). It keeps nothing on disk: the key and the CSR come with the request, the certificate goes back in the response.
 
-If `SCEPCLIENT_API_TOKEN` is set, `POST /v1/enroll` requires `Authorization: Bearer <token>`. The key travels in the request, so serve the API on an internal network only. `GET /healthz` answers `{"status":"ok","version":"..."}` without a token.
+`-listen` does not start without `SCEPCLIENT_API_TOKEN`: `POST /v1/enroll` requires `Authorization: Bearer <token>`. The key travels in the request and the API sends requests to any `server_url`, so serve it on an internal network only. `GET /healthz` answers `{"status":"ok","version":"..."}` without a token.
 
 ```
 POST /v1/enroll
@@ -236,7 +236,7 @@ Content-Type: application/json
 
 The operations do not go through `/v1/enroll`: a caller fetches the chain when a profile is set up and the capabilities before it picks the algorithms of an enrollment, which it may send again with others.
 
-Errors come as `{"error": "..."}` with 400 (the request is not valid), 401 (the token), 502 (no answer from the SCEP server; `"unreachable": true` when its name did not resolve or it accepted no connection, so the request never reached it) and 504 (no answer within 15 seconds, or `-api-timeout` if shorter). An API older than v2.3.5 answers 404 for both.
+Errors come as `{"error": "..."}` with 400 (the request is not valid), 401 (the token), 502 (no answer from the SCEP server; `"unreachable": true` when a name did not resolve or the server accepted no connection, so the request never reached it; through a proxy only a proxy name that did not resolve sets it, as the proxy hides the rest) and 504 (no answer within 15 seconds, or `-api-timeout` if shorter). An API older than v2.3.5 answers 404 for both.
 
 ## Docker
 

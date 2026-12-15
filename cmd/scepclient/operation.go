@@ -56,8 +56,9 @@ type operationResponse struct {
 	Truncated bool `json:"truncated"`
 }
 
-// unreachableError is a SCEP server that took no request: its name did not
-// resolve or it accepted no connection (nor did the proxy).
+// unreachableError is a SCEP server that took no request: a name did not
+// resolve or the server accepted no connection. Through a proxy it is only a
+// proxy name that did not resolve: the proxy hides the rest.
 type unreachableError struct{ err error }
 
 func (e *unreachableError) Error() string { return e.err.Error() }
@@ -105,7 +106,7 @@ func (s *apiServer) operation(op string) http.Handler {
 		resp, err := forwardOperation(ctx, target)
 		if err != nil {
 			if ctx.Err() == context.DeadlineExceeded && r.Context().Err() == nil {
-				err = &timeoutError{err: err, timeout: timeout}
+				err = &timeoutError{what: op, err: err, timeout: timeout}
 			}
 			s.failOperation(w, op, req, begin, err)
 			return
@@ -126,10 +127,10 @@ func (s *apiServer) operation(op string) http.Handler {
 
 // operationURL is server_url with the operation and the message added to its
 // query, as the client sends them.
-func operationURL(req operationRequest, op string) (string, error) {
+func operationURL(req operationRequest, op string) (*url.URL, error) {
 	u, err := parseServerURL(req.ServerURL)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	q := u.Query()
 	q.Set("operation", op)
@@ -137,14 +138,16 @@ func operationURL(req operationRequest, op string) (string, error) {
 		q.Set("message", req.Message)
 	}
 	u.RawQuery = q.Encode()
-	return u.String(), nil
+	return u, nil
 }
 
-func forwardOperation(ctx context.Context, target string) (operationResponse, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return operationResponse{}, badRequest("invalid server_url: %s", err)
-	}
+func forwardOperation(ctx context.Context, target *url.URL) (operationResponse, error) {
+	// built from the parsed URL, which http.NewRequest would parse again
+	httpReq := (&http.Request{
+		Method: http.MethodGet,
+		URL:    target,
+		Header: make(http.Header),
+	}).WithContext(ctx)
 	httpResp, err := operationClient.Do(httpReq)
 	if err != nil {
 		if neverConnected(err) {

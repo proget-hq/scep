@@ -189,7 +189,7 @@ func TestAPIOperationTimeout(t *testing.T) {
 	if status != http.StatusGatewayTimeout || resp.Unreachable {
 		t.Fatalf("status = %d, answer %+v, want 504", status, resp)
 	}
-	if !strings.Contains(resp.Error, "did not finish within 200ms") {
+	if !strings.Contains(resp.Error, "GetCACaps did not finish within 200ms") {
 		t.Errorf("error = %q", resp.Error)
 	}
 }
