@@ -374,8 +374,16 @@ func TestAPIEnrollTimeout(t *testing.T) {
 	if status != http.StatusGatewayTimeout {
 		t.Fatalf("status = %d, want 504, body %v", status, resp)
 	}
-	if !strings.Contains(resp["error"], "did not finish within 200ms") {
+	if !strings.Contains(resp["error"], "enrollment did not finish within 200ms") {
 		t.Errorf("error = %q", resp["error"])
+	}
+}
+
+func TestServeRequiresToken(t *testing.T) {
+	t.Setenv(apiTokenEnv, " ")
+	err := serve("127.0.0.1:0", time.Minute, log.NewNopLogger(), false)
+	if err == nil || !strings.Contains(err.Error(), apiTokenEnv) {
+		t.Fatalf("serve without a token = %v, want an error naming %s", err, apiTokenEnv)
 	}
 }
 
