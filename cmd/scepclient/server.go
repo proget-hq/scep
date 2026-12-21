@@ -56,6 +56,10 @@ type errorResponse struct {
 	Error string `json:"error"`
 	// FailInfo is set when the SCEP server answered with pkiStatus FAILURE.
 	FailInfo string `json:"fail_info,omitempty"`
+	// Unreachable is set when the request did not reach the SCEP server: a
+	// name did not resolve or the server accepted no connection. Through a
+	// proxy only a proxy name that did not resolve sets it.
+	Unreachable bool `json:"unreachable,omitempty"`
 }
 
 // requestError is a problem with the enroll request itself.
@@ -63,15 +67,17 @@ type requestError struct{ msg string }
 
 func (e *requestError) Error() string { return e.msg }
 
-// timeoutError is an enrollment that did not finish within the API timeout,
-// whichever step it was at: the deadline may surface as any transport error.
+// timeoutError is an enrollment or an operation (what) that did not finish
+// within its timeout, whichever step it was at: the deadline may surface as
+// any transport error.
 type timeoutError struct {
+	what    string
 	err     error
 	timeout time.Duration
 }
 
 func (e *timeoutError) Error() string {
-	return fmt.Sprintf("enrollment did not finish within %s: %s", e.timeout, e.err)
+	return fmt.Sprintf("%s did not finish within %s: %s", e.what, e.timeout, e.err)
 }
 
 func badRequest(format string, a ...interface{}) error {
@@ -89,6 +95,8 @@ func (s *apiServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.healthz)
 	mux.Handle("/v1/enroll", s.authenticated(http.HandlerFunc(s.enroll)))
+	mux.Handle("/v1/cacert", s.authenticated(s.operation(opGetCACert)))
+	mux.Handle("/v1/cacaps", s.authenticated(s.operation(opGetCACaps)))
 	return mux
 }
 
@@ -101,6 +109,7 @@ func (s *apiServer) healthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *apiServer) authenticated(next http.Handler) http.Handler {
+	// serve does not start without a token; only tests leave it empty
 	if s.token == "" {
 		return next
 	}
@@ -136,7 +145,7 @@ func (s *apiServer) enroll(w http.ResponseWriter, r *http.Request) {
 	cert, err := s.doEnroll(ctx, req)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded && r.Context().Err() == nil {
-			err = &timeoutError{err: err, timeout: s.timeout}
+			err = &timeoutError{what: "enrollment", err: err, timeout: s.timeout}
 		}
 		s.fail(w, req, begin, err)
 		return
@@ -172,12 +181,8 @@ func (s *apiServer) doEnroll(ctx context.Context, req enrollRequest) (*x509.Cert
 // with a certificate self-signed with the key, as the CLI sends when there is
 // no certificate to renew.
 func parseEnrollRequest(req enrollRequest) (enrollment, error) {
-	if req.ServerURL == "" {
-		return enrollment{}, badRequest("server_url is required")
-	}
-	u, err := url.Parse(req.ServerURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return enrollment{}, badRequest("server_url must be an absolute http(s) URL")
+	if _, err := parseServerURL(req.ServerURL); err != nil {
+		return enrollment{}, err
 	}
 
 	key, err := parsePrivateKey(req.PrivateKey)
@@ -274,9 +279,10 @@ func parseCSR(data string) (*x509.CertificateRequest, error) {
 	return x509util.ParseCertificateRequest(block.Bytes)
 }
 
-// fail answers 400 for a bad request, 502 for a SCEP server that failed or
-// refused it and 504 for one that did not answer in time (or kept it PENDING).
-func (s *apiServer) fail(w http.ResponseWriter, req enrollRequest, begin time.Time, err error) {
+// errorStatus is 400 for a bad request, 502 for a SCEP server that failed,
+// refused it or could not be reached, and 504 for one that did not answer in
+// time (or kept it PENDING).
+func errorStatus(err error) (int, errorResponse) {
 	status := http.StatusBadGateway
 	resp := errorResponse{Error: err.Error()}
 	var reqErr *requestError
@@ -288,8 +294,14 @@ func (s *apiServer) fail(w http.ResponseWriter, req enrollRequest, begin time.Ti
 		resp.FailInfo = string(failure.failInfo)
 	case errors.As(err, new(*timeoutError)):
 		status = http.StatusGatewayTimeout
+	case errors.As(err, new(*unreachableError)):
+		resp.Unreachable = true
 	}
+	return status, resp
+}
 
+func (s *apiServer) fail(w http.ResponseWriter, req enrollRequest, begin time.Time, err error) {
+	status, resp := errorStatus(err)
 	level.Error(s.logger).Log(
 		"msg", "enroll failed",
 		"server_url", redactedURL(req.ServerURL),
@@ -325,8 +337,9 @@ func serve(addr string, timeout time.Duration, logger log.Logger, debug bool) er
 		token:   strings.TrimSpace(os.Getenv(apiTokenEnv)),
 		timeout: timeout,
 	}
+	// the API sends requests anywhere and carries keys: never without a token
 	if s.token == "" {
-		level.Info(logger).Log("msg", apiTokenEnv+" is not set, the API does not require a token")
+		return fmt.Errorf("%s is not set, -listen requires it", apiTokenEnv)
 	}
 	srv := &http.Server{
 		Addr:              addr,
